@@ -1,0 +1,42 @@
+schema = 1
+
+[module]
+id = "nexio_alert"
+version = "1.0.0"
+version_code = 100
+kind = "target"
+language = "c"
+lifecycle = "always-resident"
+canopus_abi = "2"
+description = "Nexio 课程表课前提醒：读取快应用导出的课表，课前 N 分钟弹通知"
+
+[build]
+sources = [
+  "src/nexio_alert.c",
+  "src/na_json.c",
+  "src/na_schedule.c",
+  "src/na_remind.c",
+  "src/na_clock.c",
+  "src/na_summary.c",
+  "src/na_ui.c",
+  "src/na_icons.c",
+]
+
+[targets]
+include = [
+  "xiaomi-band-11-4.100.155",
+  "xiaomi-band-11-4.100.179",
+  "xiaomi-band-10-pro-3.101.043",
+]
+
+# Band 10 Pro 的两枚徽标随包发（安装器释放到模块资源目录，规则见
+# canopus-core 的 ModuleResources：files = [...]，装进 resources/common/）。
+# 老写法 `[resources.common] 名字 = 路径` 已经被 schema 拒掉
+# （"additional properties are not allowed ('common' was unexpected)"），
+# 以至于 package 直接失败 —— 这也是 Pro 一直没打出来的原因。
+# 注意文件名要和 na_ui.c 的 kProIconName 对齐（pro-ok.bin / pro-error.bin）。
+[resources]
+files = [
+  "assets/ui/pro-ok.bin",
+  "assets/ui/pro-error.bin",
+]

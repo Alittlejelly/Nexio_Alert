@@ -1,0 +1,22 @@
+# 构建产物（canopus build / package 的输出）
+build/
+dist/
+
+# 宿主机自测的中间产物
+tests/*.exe
+tests/*.o
+*.obj
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 临时脚本
+scripts/_tmp_*.sh
+
+# Python 缓存
+__pycache__/
+*.pyc
