@@ -1,0 +1,80 @@
+{
+  "item": {
+    "id": "nexio_alert",
+    "restype": "canopus",
+    "name": "Nexio_Alert",
+    "description": "用于拓展Nexio课表的主动通知能力\n请不要完全依赖该通知提醒，该模块还不稳定，还请主动观察留意上课时间。",
+    "preview": [
+      "media/画板 4.png",
+      "media/Pro设计稿1.png",
+      "media/Pro设计稿2.png"
+    ],
+    "icon": "media/画板 2.png",
+    "cover": "media/画板 1.png",
+    "author": [
+      {
+        "name": "bandbbs_83349",
+        "bindABAccount": true
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "爱发电",
+      "url": "https://ifdian.net/item/02f09ab8f53511f1af5052540083324c",
+      "icon": "globe-simple"
+    }
+  ],
+  "downloads": {
+    "xmb10p": {
+      "version": "1.0.0",
+      "file_name": "downloads/nexio_alert-1.0.0.canopus",
+      "versionCode": 100,
+      "canopus": {
+        "abi": 2,
+        "targets": [
+          "xiaomi-band-10-pro-3.101.043",
+          "xiaomi-band-11-4.100.155",
+          "xiaomi-band-11-4.100.179"
+        ]
+      }
+    },
+    "xmb11": {
+      "version": "1.0.0",
+      "file_name": "downloads/nexio_alert-1.0.0.canopus",
+      "versionCode": 100,
+      "canopus": {
+        "abi": 2,
+        "targets": [
+          "xiaomi-band-10-pro-3.101.043",
+          "xiaomi-band-11-4.100.155",
+          "xiaomi-band-11-4.100.179"
+        ]
+      }
+    },
+    "xmb11nfc": {
+      "version": "1.0.0",
+      "file_name": "downloads/nexio_alert-1.0.0.canopus",
+      "versionCode": 100,
+      "canopus": {
+        "abi": 2,
+        "targets": [
+          "xiaomi-band-10-pro-3.101.043",
+          "xiaomi-band-11-4.100.155",
+          "xiaomi-band-11-4.100.179"
+        ]
+      }
+    }
+  },
+  "ext": {
+    "enableAstroBoxCreatorFeatures": true,
+    "bundledResources": {
+      "required": [
+        {
+          "type": "resource",
+          "id": "canopus_manager"
+        }
+      ]
+    }
+  }
+}
