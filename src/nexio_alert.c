@@ -24,8 +24,8 @@
 #define NA_MODULE_ID "nexio_alert"
 /* 这两个字符串会随 descriptor 报给系统，必须和 Canopus.toml 的 version 一起改。
  * 之前长期停在 1.9.26 没人发现 —— 界面上看不到它（模块页只显示数据状态）。 */
-#define NA_MODULE_VERSION "1.0.0"
-#define NA_BUILD_ID "nexio-alert-1.0.0"
+#define NA_MODULE_VERSION "1.0.1"
+#define NA_BUILD_ID "nexio-alert-1.0.1"
 
 /* 课表 JSON 上限。整表通常 20~80 KiB，留到 96 KiB 够一个学期。 */
 #define NA_JSON_MAX (96u * 1024u)

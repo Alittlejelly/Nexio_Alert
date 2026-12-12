@@ -639,18 +639,10 @@ int main(void)
         i = find_key(s, NK_LOG_CARD);
         ck(s->visuals[i].y == 249 && s->layouts[i].height == 48, "日志卡 y=321-72 高 48");
 
-        i = find_key(s, NK_BADGE);
-        ck(s->layouts[i].width == 78 && s->layouts[i].height == 78, "徽标 78×78");
-        ck(s->styles[i].corner_radius == 39, "徽标半径 39（圆形）");
-        ck(s->visuals[i].x == 110 && s->visuals[i].y == 7, "徽标 x=110 y=7");
-
-        /* 没有位图时是「同心圆环」：外圈 disc_bg、内圈卡片底色，不是字形 */
-        i = find_key(s, NK_GLYPH);
-        ck(i != CANOPUS_UI_NO_NODE && s->nodes[i].type == CANOPUS_UI_NODE_SECTION,
-           "兜底徽标的内圈是 SECTION（不再画字形）");
-        ck(s->layouts[i].width == 64 && s->layouts[i].height == 64, "内圈 64×64（环宽 7）");
-        ck(s->visuals[i].x == 117 && s->visuals[i].y == 14, "内圈居中 x=117 y=14");
-        ck(s->visuals[i].background_rgb == NA_C_OK_BG, "内圈填卡片底色 → 一圈绿环");
+        /* 没有位图时徽标整个不画（圆环兜底已按需求移除）：
+           不再创建 NK_BADGE / NK_GLYPH 任何节点，位置留白。 */
+        ck(find_key(s, NK_BADGE) == CANOPUS_UI_NO_NODE, "没有位图时不画徽标");
+        ck(find_key(s, NK_GLYPH) == CANOPUS_UI_NO_NODE, "不再有圆环兜底节点");
 
         i = find_key(s, NK_NAME);
         ck(s->visuals[i].font_px == 27, "状态字 27px");
@@ -704,11 +696,10 @@ int main(void)
     ck(strcmp(buf, "错误") == 0, "状态字＝错误");
     {
         const struct canopus_ui_snapshot_v1 *s = snap();
-        uint16_t i = find_key(s, NK_BADGE);
-        ck(s->visuals[i].background_rgb == NA_C_ERR_DISC, "错误态外圈＝浅橙");
-        i = find_key(s, NK_GLYPH);
-        ck(i != CANOPUS_UI_NO_NODE && s->visuals[i].background_rgb == NA_C_ERR_BG,
-           "错误态内圈＝卡片红 → 一圈红环");
+        /* 错误态同样不画徽标（圆环兜底已移除，位图不可用就留白） */
+        ck(find_key(s, NK_BADGE) == CANOPUS_UI_NO_NODE &&
+           find_key(s, NK_GLYPH) == CANOPUS_UI_NO_NODE,
+           "错误态也不画徽标");
     }
     text_of(NK_CLOCK, buf, sizeof(buf));
     ck(strcmp(buf, "缺少时间基准") == 0, "无时钟时副标题改说缺少时间基准");
@@ -719,7 +710,8 @@ int main(void)
         uint16_t i = find_key(s, NK_STATUS);
         ck(s->visuals[i].background_rgb == NA_C_ERR_BG, "状态卡＝错误红");
         i = find_key(s, NK_TIME);
-        ck(s->visuals[i].foreground_rgb == NA_C_TIME, "错误态时间色 #FF6C6C");
+        ck(s->visuals[i].foreground_rgb == NA_C_TIME,
+           "错误态时间色 NA_C_TIME（Band 11 保持原配色）");
     }
 
     /* ---- 2b. 错误态但时钟正常（设计稿 111:176 就是这个组合） ---- */
@@ -778,8 +770,8 @@ int main(void)
             text_of(NK_LOG_L4, buf, sizeof(buf));
             ck(strcmp(buf, "探针") == 0, "第四行标题＝探针");
             text_of(NK_LOG_V4, buf, sizeof(buf));
-            ck(strncmp(buf, "a", 1) == 0 && strstr(buf, " 图标 ") != 0,
-               "第四行内容＝探针 + 徽标");
+            ck(strstr(buf, "净") == buf && strstr(buf, " 图标 ") != 0,
+               "第四行内容＝点击计数 + 探针 + 徽标");
         }
         /* 返回主页 */
         rc = on_back(&g_ctx, &g_uictx, 0);
@@ -896,15 +888,53 @@ int main(void)
     }
 
     /* ---- 5. 后端能力不足时不能报错（降级而不是黑屏） ---- */
-    g_caps = CANOPUS_UI_CAP_EXTENDED_COMPONENTS;   /* 只有扩展组件，没有 style/layout/visual/font */
+    /* 用 LVGL v8 后端（Band 9 Pro / Band 10）的真实能力位 0x13：
+       EXTENDED_COMPONENTS | STYLE | NAVIGATION_HEADER。
+       没有 VISUAL/LAYOUT/FONT/IMAGE —— 正是它逼出「文字改行组件」和
+       「不画圆环」这两条降级路径。少给 NAVIGATION_HEADER 会让
+       navigation_page 直接失败，测不到真正想覆盖的行为。 */
+    g_caps = CANOPUS_UI_CAP_EXTENDED_COMPONENTS | CANOPUS_UI_CAP_STYLE |
+             CANOPUS_UI_CAP_NAVIGATION_HEADER;
     setup();
     rc = on_open(&g_ctx, &g_uictx, 0);
-    ck(rc == CANOPUS_UI_OK, "无 STYLE/LAYOUT/VISUAL/FONT 时仍能提交（降级不黑屏）");
+    ck(rc == CANOPUS_UI_OK, "LVGL v8 能力位（无 VISUAL/LAYOUT）下仍能提交");
+    {
+        /*
+         * LVGL v8 后端（Band 9 Pro / Band 10）的标签槽只有 6 个
+         * （CANOPUS_TARGET_UI_MAX_LABELS），超了 apply 直接返回 -1，
+         * 表现出来就是整页 rc=-5 BACKEND。这里用「只有扩展组件」的能力位
+         * 模拟那类后端，锁住「TEXT 节点不超过 6」这条约束。
+         */
+        const struct canopus_ui_snapshot_v1 *s = snap();
+        uint16_t k;
+        uint32_t texts = 0;
+        uint32_t rows = 0;
+        /* 这个能力位下页面可能直接提交失败（缺 NAVIGATION_HEADER 等），
+           snap() 会是 NULL —— 先挡一下，别把测试打成段错误。 */
+        if (s == NULL) {
+            ck(0, "窄槽后端快照为空（页面未提交）");
+        } else {
+            for (k = 0; k < s->node_count; k++) {
+                if (s->nodes[k].type == CANOPUS_UI_NODE_TEXT) texts++;
+                if (s->nodes[k].type == CANOPUS_UI_NODE_ACTION_ROW ||
+                    s->nodes[k].type == CANOPUS_UI_NODE_STATUS_ROW ||
+                    s->nodes[k].type == CANOPUS_UI_NODE_SWITCH_ROW) rows++;
+            }
+            /* 文字改由行组件承载（TEXT 节点画不出底色），所以 TEXT 应为 0，
+               行数不超过后端 25 行槽位 */
+            ck(texts == 0u, "窄槽后端不用裸 TEXT 节点（改行组件承载文字）");
+            ck(rows <= 25u, "行组件数量不超过后端行槽上限");
+            ck(find_key(s, NK_GLYPH) == CANOPUS_UI_NO_NODE, "窄槽后端不画圆环兜底");
+        }
+    }
     {
         const struct canopus_ui_snapshot_v1 *s = snap();
-        uint16_t i = find_key(s, NK_NAME);
-        ck(s->visuals[i].font_px == 0u || s->visuals[i].font_px == 24u ||
-           s->visuals[i].font_px == 28u, "无 CAP_FONT 时字号收敛到 0/24/28");
+        uint16_t i = (s != 0) ? find_key(s, NK_NAME) : CANOPUS_UI_NO_NODE;
+        /* 状态卡顶部这几行是没有卡片底的纯文字，用 SECTION 承载
+           （行高按文字算，比 84px 的卡片行紧凑）；带底色的文字才用 ACTION_ROW。 */
+        ck(s != 0 && i != CANOPUS_UI_NO_NODE &&
+           s->nodes[i].type == CANOPUS_UI_NODE_SECTION,
+           "窄槽后端状态字由 SECTION 承载（无卡片底）");
     }
     g_caps = CANOPUS_UI_CAP_EXTENDED_COMPONENTS | CANOPUS_UI_CAP_STYLE |
              CANOPUS_UI_CAP_LAYOUT | CANOPUS_UI_CAP_VISUAL | CANOPUS_UI_CAP_FONT |
@@ -970,15 +1000,14 @@ int main(void)
             }
         }
 
-        /* 资源没了（老固件无 FS）就要回到圆环兜底，不能留一片空白 */
+        /* 资源没了（老固件无 FS）：徽标不画，页面仍要正常提交 */
         g_ctx.fs = 0;
         s_icon_state[0] = s_icon_state[1] = 0u;
         rc = on_open(&g_ctx, &g_uictx, 0);
-        ck(rc == CANOPUS_UI_OK && find_key(snap(), NK_GLYPH) != CANOPUS_UI_NO_NODE,
-           "没有 FS/资源时退回同心圆环");
-        ck(find_key(snap(), NK_BADGE) != CANOPUS_UI_NO_NODE &&
-           snap()->nodes[find_key(snap(), NK_BADGE)].type == CANOPUS_UI_NODE_SECTION,
-           "兜底时徽标是 SECTION 圆环外圈");
+        ck(rc == CANOPUS_UI_OK, "没有 FS/资源时主页仍能提交");
+        ck(find_key(snap(), NK_BADGE) == CANOPUS_UI_NO_NODE &&
+           find_key(snap(), NK_GLYPH) == CANOPUS_UI_NO_NODE,
+           "没有 FS/资源时不画徽标（也没有圆环兜底）");
     }
 
     /* ---- 7. Band 10 Pro 即时设计稿布局 + bundled icon path ---- */

@@ -326,7 +326,12 @@ static struct {
     uint8_t active;
 } s_press;
 static uint8_t s_saw_pointer;          /* 收到过 PRESS/RELEASE → 走按下/抬起判定 */
+/* 上一次靠按下/抬起处理掉的那一代：同代的 ACTIVATE 不再重复触发 */
+static uint32_t s_pointer_generation = UINT32_C(0xFFFFFFFF);
 static uint32_t s_last_tap_ms;
+/* 点击链路诊断：ACTIVATE 到达次数 / 其中带有效 event_id 的次数 */
+static uint32_t s_diag_activate;
+static uint32_t s_diag_ev_used;
 
 #define NA_HAS(bit) ((s_caps & (uint32_t)(bit)) != 0u)
 
@@ -523,14 +528,81 @@ struct na_look {
     uint8_t variant;   /* 0xFF = 不改，否则 CANOPUS_UI_VARIANT_* */
 };
 
+/*
+ * 把模块的 RGB 底色/前景折算成 ABI 的语义色。
+ *
+ * 为什么需要：LVGL v8 后端（Band 9 Pro / Band 10）不声明 CAP_VISUAL，
+ * 颜色只能走 STYLE 的 foreground / background 字段，而那套是**枚举角色**
+ * 不是 RGB。所以按亮度/色相粗分一下，挑最接近的角色 —— 精确配色本来也
+ * 传不进去，能区分「卡片底 / 主文字 / 成功 / 警告 / 危险」就够用了。
+ */
+static uint16_t na_role_of_bg(uint32_t rgb)
+{
+    uint32_t r = (rgb >> 16) & 0xFFu;
+    uint32_t g = (rgb >> 8) & 0xFFu;
+    uint32_t b = rgb & 0xFFu;
+    uint32_t lum = (r * 299u + g * 587u + b * 114u) / 1000u;
+
+    /*
+     * 先按色相认「有语义的颜色」，否则它们在亮度兜底里都会掉进 SURFACE（白）。
+     *
+     * 三个要区分的来源：
+     *   状态卡 运行中 0x278561 绿 / 错误 0xC75037 红 —— 亮度都在 90 以上，
+     *     只按亮度会被一起折成白，状态就看不出来；后端色表的
+     *     SUCCESS=0x43D17B、DANGER=0xFF5C5C 正好对应。
+     *   设置页选中行 0x3773FF 蓝 —— 蓝通道最大，既不是绿也不是红，
+     *     必须单独认出来映射到 ACCENT(0x3498FF)，不然选中行和普通行一个样。
+     *
+     * 判据都用「主通道是否显著大于其它两个」，避免深灰(0x222222)被误判。
+     */
+    if (b > r + 24u && b > g + 24u) return CANOPUS_UI_COLOR_ACCENT;    /* 偏蓝 */
+    if (g > r + 24u && g > b + 16u) return CANOPUS_UI_COLOR_SUCCESS;   /* 偏绿 */
+    if (r > g + 40u && r > b + 24u) return CANOPUS_UI_COLOR_DANGER;    /* 偏红 */
+
+    /*
+     * 注意 SURFACE 在这个后端上映射成 0xFFFFFF（白），和页面背景同色 ——
+     * 深色卡片底如果折成 SURFACE 就彻底看不见了（白底白字）。
+     * 所以深色一律走 SURFACE_ALT（0x222222 深灰），卡片边界才看得出来。
+     */
+    if (lum < 90u) return CANOPUS_UI_COLOR_SURFACE_ALT;      /* 深色 = 卡片底 */
+    return CANOPUS_UI_COLOR_SURFACE;                         /* 浅色 = 高亮面 */
+}
+
+static uint16_t na_role_of_fg(uint32_t rgb)
+{
+    uint32_t r = (rgb >> 16) & 0xFFu;
+    uint32_t g = (rgb >> 8) & 0xFFu;
+    uint32_t b = rgb & 0xFFu;
+    uint32_t lum = (r * 299u + g * 587u + b * 114u) / 1000u;
+
+    /*
+     * 先认状态色（和 na_role_of_bg 同样的顺序）。
+     *
+     * 状态卡的文案是 0xC9E0D7（浅绿）/ 0xF1D3CD（浅红），两者亮度都在 180
+     * 以上，只按亮度会被一起判成 TEXT_PRIMARY（白）—— 手环 10 上就看不出
+     * 运行中还是错误。这里按色相先分出来，映射到 SUCCESS / WARNING。
+     */
+    if (g > r + 8u && g > b + 4u) return CANOPUS_UI_COLOR_SUCCESS;   /* 浅绿字 */
+    if (r > g + 12u && r > b + 8u) return CANOPUS_UI_COLOR_WARNING;  /* 浅红字 */
+
+    if (lum >= 180u) return CANOPUS_UI_COLOR_TEXT_PRIMARY;   /* 白/浅色文字 */
+    if (lum >= 90u) return CANOPUS_UI_COLOR_TEXT_SECONDARY;  /* 灰字 */
+    /* 偏红/橙的低亮度色：报错与提醒文案 */
+    if (r > b + 20u && r > 80u) return CANOPUS_UI_COLOR_WARNING;
+    return CANOPUS_UI_COLOR_TEXT_SECONDARY;
+}
+
 static void look_apply(const struct canopus_context_v1 *ctx,
                        struct canopus_ui_tree_v1 *tree,
                        canopus_ui_node_id key, const struct na_look *lk)
 {
     struct canopus_ui_style_v1 st = CANOPUS_UI_STYLE_DEFAULT;
     struct canopus_ui_visual_v1 v = CANOPUS_UI_VISUAL_DEFAULT;
+    int has_visual = NA_HAS(CANOPUS_UI_CAP_VISUAL);
+    /* 没有 VISUAL 时，颜色改走 STYLE 的语义色字段，否则整页只剩默认白字 */
+    int style_colors = !has_visual && NA_HAS(CANOPUS_UI_CAP_STYLE);
     int need_style = (lk->radius >= 0) || lk->clear_bg ||
-                     (lk->variant != 0xFFu);
+                     (lk->variant != 0xFFu) || style_colors;
     int need_visual = (lk->bg != 0u) || (lk->fg != 0u) || lk->absolute ||
                       (lk->font != 0u && na_font(lk->font) != 0u);
 
@@ -538,9 +610,17 @@ static void look_apply(const struct canopus_context_v1 *ctx,
         if (lk->radius >= 0) st.corner_radius = lk->radius;
         if (lk->variant != 0xFFu) st.variant = lk->variant;
         if (lk->clear_bg) st.background = CANOPUS_UI_COLOR_TRANSPARENT;
+        if (style_colors) {
+            if (lk->clear_bg) {
+                /* 透明层：保留上面的 TRANS 角色，别被下面的映射覆盖 */
+            } else if (lk->bg != 0u) {
+                st.background = na_role_of_bg(lk->bg);
+            }
+            if (lk->fg != 0u) st.foreground = na_role_of_fg(lk->fg);
+        }
         (void)ctx->ui->node_set_style(tree, key, &st);
     }
-    if (need_visual && NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
+    if (need_visual && has_visual) {
         if (lk->bg != 0u) {
             v.flags |= CANOPUS_UI_VISUAL_FLAG_BACKGROUND_RGB;
             v.background_rgb = lk->bg;
@@ -582,15 +662,95 @@ static void box_apply(const struct canopus_context_v1 *ctx,
  * 卡片里的一行字：绝对定位到设计稿坐标，宽度给到卡片右边缘
  * （宁可宽一点也不给窄 —— 窄了固件会折行，再被卡片高度裁掉）。
  */
+static int32_t put_text_ex(const struct canopus_context_v1 *ctx,
+                           struct canopus_ui_tree_v1 *tree, canopus_ui_node_id key,
+                           const char *text, uint16_t font, uint32_t fg,
+                           int16_t x, int16_t y, int16_t box_w, uint32_t plain);
+
 static int32_t put_text(const struct canopus_context_v1 *ctx,
                         struct canopus_ui_tree_v1 *tree, canopus_ui_node_id key,
                         const char *text, uint16_t font, uint32_t fg,
                         int16_t x, int16_t y, int16_t box_w)
 {
-    struct canopus_ui_text_props_v1 tp = {
-        sizeof(tp), text, str_len(text), CANOPUS_UI_TEXT_BODY };
+    return put_text_ex(ctx, tree, key, text, font, fg, x, y, box_w, 0u);
+}
+
+/*
+ * plain=1 时在窄槽后端上不画卡片底（行背景透明），只有文字和颜色。
+ * 状态卡顶部那三行就是这样：截图上它们是裸文字，没有色块兜着。
+ */
+static int32_t put_text_ex(const struct canopus_context_v1 *ctx,
+                           struct canopus_ui_tree_v1 *tree, canopus_ui_node_id key,
+                           const char *text, uint16_t font, uint32_t fg,
+                           int16_t x, int16_t y, int16_t box_w, uint32_t plain)
+{
+    int32_t rc;
     struct na_look lk;
-    int32_t rc = ctx->ui->text(tree, key, &tp);
+
+    /*
+     * 没有坐标能力的后端（LVGL v8：Band 9 Pro / Band 10）不能只发 TEXT 节点。
+     *
+     * 原因：那个后端处理 TEXT/SECTION 时只设 CANOPUS_STYLE_TEXT_COLOR，
+     * 完全不读 background —— 换句话说 TEXT 节点给不了底色，永远是裸文字。
+     * 能画底色的只有行组件（STATUS/ACTION/SWITCH_ROW），它们走
+     * target_apply_row_style，背景色、圆角都在那儿。
+     *
+     * 所以这种后端上把每段文字做成一个 ACTION_ROW：内容放 label，detail 留空。
+     * 视觉上就是「一条带圆角底色的文字」，和卡片行一致。
+     */
+    if (!NA_HAS(CANOPUS_UI_CAP_VISUAL) && NA_HAS(CANOPUS_UI_CAP_EXTENDED_COMPONENTS)) {
+        /*
+         * plain（无卡片底）时用 SECTION，而不是 ACTION_ROW。
+         *
+         * 行高差别很大：ACTION_ROW 是整套卡片行，固定 CANOPUS_UI_CARD_HEIGHT
+         * = 84px，三行文字之间就会空出将近 90px；SECTION 只是「一行灰标题」，
+         * 高度按 lines * LINE_SMALL(24) 算，紧贴文字本身。状态卡那三行要的是
+         * 「相隔 15px 左右的纯文字」，所以走 SECTION。
+         *
+         * 注意后端对 SECTION 只设 CANOPUS_STYLE_TEXT_COLOR，不读 background，
+         * 正好不用额外处理透明底。
+         */
+        if (plain) {
+            struct canopus_ui_section_props_v1 sp = {
+                sizeof(sp), text, str_len(text) };
+            rc = ctx->ui->section(tree, key, &sp);
+            if (rc != CANOPUS_UI_OK) return rc;
+            lk.bg = 0u; lk.fg = fg; lk.font = 0u; lk.radius = -1;
+            lk.x = 0; lk.y = 0; lk.absolute = 0u;
+            lk.clear_bg = 0u; lk.variant = 0xFFu;
+            look_apply(ctx, tree, key, &lk);
+            /* section 是容器节点（push_container=1），必须成对 end，
+               否则树不平衡、整页 commit 失败。 */
+            return ctx->ui->end(tree);
+        }
+
+        {
+            struct canopus_ui_action_row_props_v1 ar;
+            ar.struct_size = sizeof(ar);
+            ar.label = text;
+            ar.label_len = str_len(text);
+            ar.detail = "";
+            ar.detail_len = 0u;
+            ar.event_id = 0u;      /* 纯展示，不可点 */
+            /* action_row 的 ABI 校验：enabled && event_id==0 会被判 ARGUMENT。
+               纯展示行必须给 enabled=0，否则整个页面直接 -1。 */
+            ar.enabled = 0u;
+            rc = ctx->ui->action_row(tree, key, &ar);
+            if (rc != CANOPUS_UI_OK) return rc;
+        }
+
+        lk.bg = NA_C_CARD; lk.fg = fg; lk.font = 0u; lk.radius = (int16_t)12;
+        lk.x = 0; lk.y = 0; lk.absolute = 0u;
+        lk.clear_bg = 0u; lk.variant = CANOPUS_UI_VARIANT_PLAIN;
+        look_apply(ctx, tree, key, &lk);
+        return CANOPUS_UI_OK;
+    }
+
+    {
+        struct canopus_ui_text_props_v1 tp = {
+            sizeof(tp), text, str_len(text), CANOPUS_UI_TEXT_BODY };
+        rc = ctx->ui->text(tree, key, &tp);
+    }
     if (rc != CANOPUS_UI_OK) return rc;
 
     lk.bg = 0u; lk.fg = fg; lk.font = font; lk.radius = -1;
@@ -621,15 +781,35 @@ static int32_t put_text(const struct canopus_context_v1 *ctx,
  * 笔画右边缘多出 1px（27px 字约等于半个字重），视觉上就是 Medium → Semibold，
  * 而且不影响基线、行高和居中计算。
  */
-static int32_t put_text_bold(const struct canopus_context_v1 *ctx,
-                             struct canopus_ui_tree_v1 *tree, canopus_ui_node_id key,
-                             const char *text, uint16_t font, uint32_t fg,
-                             int16_t x, int16_t y, int16_t box_w)
+static int32_t put_text_bold_ex(const struct canopus_context_v1 *ctx,
+                                struct canopus_ui_tree_v1 *tree, canopus_ui_node_id key,
+                                const char *text, uint16_t font, uint32_t fg,
+                                int16_t x, int16_t y, int16_t box_w, uint32_t plain);
+
+/* plain=1：窄槽后端上不画卡片底（状态卡顶部那三行就是这样） */
+static int32_t put_text_bold_ex(const struct canopus_context_v1 *ctx,
+                                struct canopus_ui_tree_v1 *tree, canopus_ui_node_id key,
+                                const char *text, uint16_t font, uint32_t fg,
+                                int16_t x, int16_t y, int16_t box_w, uint32_t plain)
 {
-    int32_t rc = put_text(ctx, tree, key, text, font, fg, x, y, box_w);
+    int32_t rc = put_text_ex(ctx, tree, key, text, font, fg, x, y, box_w, plain);
     if (rc != CANOPUS_UI_OK) return rc;
-    return put_text(ctx, tree, key + NK_DUP_OFF, text, font, fg,
-                    (int16_t)(x + 1), y, box_w);
+    /*
+     * 第二层（描边）只在能真正画出来的后端上才加。
+     *
+     * 描边靠的是 CANOPUS_UI_VISUAL_FLAG_ABSOLUTE，把同一段文字挪到 x+1 再画；
+     * 后端不声明 CAP_VISUAL 时，这个偏移根本设不进去，第二层会原样叠在第一层
+     * 上面 —— 一点加粗效果都没有，却实实在在多占一个 TEXT 节点。
+     *
+     * 而 LVGL v8 后端（Band 9 Pro / Band 10）的标签槽只有
+     * CANOPUS_TARGET_UI_MAX_LABELS = 6 个，主页 9 个 TEXT 节点一超就整页
+     * commit 失败（表现为 rc=-5 BACKEND）。所以这里必须按能力位收手。
+     */
+    if (!NA_HAS(CANOPUS_UI_CAP_VISUAL) || !NA_HAS(CANOPUS_UI_CAP_LAYOUT)) {
+        return CANOPUS_UI_OK;
+    }
+    return put_text_ex(ctx, tree, key + NK_DUP_OFF, text, font, fg,
+                       (int16_t)(x + 1), y, box_w, plain);
 }
 
 /* 圆角纯色卡片（无事件）。返回 rc，调用方负责 end()。 */
@@ -679,6 +859,8 @@ static uint8_t s_icon_buf[NA_ICON_CHUNK];
 static uint8_t s_badge_used_image;
 /* 上一次 IMAGE 节点创建时后端返回的码：0=成功，100=资源没就绪 */
 static int32_t s_badge_rc = 100;
+/* 日志页实际渲染的行数：窄槽后端只画 3 行（见 render_log 的说明） */
+static uint8_t s_log_rows = 4u;
 
 /* 拼 "<dir>/<name>"，成功返回 1 */
 static int path_join(char *out, uint32_t cap, const char *dir, const char *name)
@@ -877,7 +1059,10 @@ void na_ui_prepare_assets(const struct canopus_context_v1 *ctx)
 }
 
 /*
- * 画徽标（状态卡右上角）。能用图片就用图片，否则退回「圆环」。
+ * 画徽标（状态卡右上角）。只有一条路：位图 + IMAGE 节点。
+ *
+ * 后端不支持 IMAGE（LVGL v8 的 Band 9 Pro / Band 10）或拿不到位图时，
+ * 这个函数什么都不建，徽标位留白 —— 没有圆环之类的替代图形。
  * 注意：IMAGE 按位图原尺寸画（NATIVE），不依赖固件的图片缩放能力。
  */
 static int32_t render_badge(const struct canopus_context_v1 *ctx,
@@ -885,7 +1070,8 @@ static int32_t render_badge(const struct canopus_context_v1 *ctx,
                             int err_state, uint32_t disc_bg, uint32_t card_bg)
 {
     int32_t rc;
-    int pro = is_pro_target(ctx);
+    (void)disc_bg;          /* 圆环兜底已移除，这两个颜色不再用 */
+    (void)card_bg;
 
 #if !NA_UI_BADGE_IMAGE
     (void)ctx; (void)tree; (void)err_state;
@@ -893,11 +1079,23 @@ static int32_t render_badge(const struct canopus_context_v1 *ctx,
     s_badge_rc = 100;        /* 100 = 这次没走到 IMAGE 节点 */
 
     /*
-     * 不再自己按能力位判断能不能画图：直接叫后端建 IMAGE 节点，用它的返回码
-     * 说话。能力位只是"声称"，返回码才是事实 —— 这台设备上到底支不支持位图，
-     * 就看这一次调用。失败就把码打到诊断页（rc=）。
+     * 徽标只能靠位图画（IMAGE 节点）。后端不支持就不画。
+     *
+     * 原先还有一条「同心圆环」兜底（外圈 disc_bg + 内圈卡片底色）。看着像
+     * 状态指示灯，但本质是「缺素材」的遮羞布 —— 用户要的是有图标就画、
+     * 没有就干脆留白，不要一个说不清是什么的圆。
+     *
+     * 必须先用能力位挡住：LVGL v8 后端（Band 9 Pro / Band 10）不声明
+     * CAP_IMAGE，component() 直接 -8；它同时不声明 CAP_LAYOUT，
+     * box_apply() 整个跳过导致宽高停在 0，apply 阶段 layout->width <= 0
+     * 返回 -1，被 tree_commit 包装成 -5 BACKEND —— 整页跟着一起失败。
      */
-    if (NA_UI_BADGE_IMAGE && icon_path(ctx, err_state)) {
+    if (!NA_UI_BADGE_IMAGE || !NA_HAS(CANOPUS_UI_CAP_IMAGE)) {
+        s_badge_rc = 100;
+        return CANOPUS_UI_OK;       /* 不建任何节点，徽标位留白 */
+    }
+
+    if (icon_path(ctx, err_state)) {
         const char *path = s_icon_path[err_state ? 1 : 0];
         struct canopus_ui_component_props_v1 cp;
         struct na_look lk;
@@ -930,51 +1128,53 @@ static int32_t render_badge(const struct canopus_context_v1 *ctx,
             s_badge_used_image = 1u;
             return CANOPUS_UI_OK;      /* IMAGE 不是容器，不用 end() */
         }
-        /* 后端不认这个节点：退回字形（component 失败时没有节点被追加） */
     }
 
-    /* ---- 兜底：圆环 ----
-     * 字形兜底试过 "V" / "!"，但 MiSans 没有 ✓ √ ✔ 这些勾号，能画出来的
-     * ASCII 字母放在状态卡上像打错字。所以退路改成纯形状：外圈 disc_bg、
-     * 内圈填卡片底色 —— 一圈同心环，像状态指示灯，看不出是"缺素材"。 */
-    {
-        struct canopus_ui_section_props_v1 sp = { sizeof(sp), "", 0u };
-        struct na_look lk;
-        int16_t d = (int16_t)(pro ? DS_PRO_BADGE_D : DS_B11_BADGE_D);
-        int16_t ring = (int16_t)(pro ? DS_PRO_BADGE_RING : DS_B11_BADGE_RING);
-        int16_t bx = (int16_t)(pro ? DS_PRO_BADGE_X : DS_B11_BADGE_X);
-        int16_t by = (int16_t)(pro ? DS_PRO_BADGE_Y : DS_B11_BADGE_Y);
-        int16_t inner = (int16_t)(d - 2 * ring);
+    /*
+     * 到这儿说明：后端声称支持 IMAGE，但节点没建成或没有可用位图。
+     * 同样留白 —— 不再画圆环。返回 OK 而不是 rc，是因为 component 失败时
+     * 不会有节点被追加，页面其余部分完全正常，没必要把整页判成失败。
+     */
+    return CANOPUS_UI_OK;
+}
 
-        s_fail_step = "badge";
-        rc = ctx->ui->section(tree, NK_BADGE, &sp);
-        if (rc != CANOPUS_UI_OK) return rc;
+/*
+ * 整卡可点的一行（只有文案，没有独立接收层）。
+ *
+ * 为什么需要：Band 11 上「卡片 + 文字 + 透明接收层」三段式是必须的 ——
+ * 那里的原生事件只投给手指落到的节点，卡片里的 TEXT 会吃掉点击且不冒泡。
+ * 但 LVGL v8 后端（Band 9 Pro / Band 10）没有绝对定位，三段会按流式排成
+ * 三个独立条目：文字一行、可点的空行一行 —— 于是「点文案没反应、要点下面的
+ * 空白处」。
+ *
+ * 这个后端自带的行组件本身就是「整行可点 + 行内文字」，把文案直接塞进
+ * label/detail 即可，点哪都在行里。
+ */
+static int32_t tap_row_text(const struct canopus_context_v1 *ctx,
+                            struct canopus_ui_tree_v1 *tree,
+                            canopus_ui_node_id key,
+                            const char *label, const char *detail,
+                            uint32_t event_id, uint32_t bg)
+{
+    struct canopus_ui_action_row_props_v1 ar;
+    struct na_look lk;
+    int32_t rc;
 
-        lk.bg = disc_bg; lk.fg = 0u; lk.font = 0u;
-        lk.radius = (int16_t)(d / 2);
-        lk.x = bx; lk.y = by; lk.absolute = 1u;
-        lk.clear_bg = 0u; lk.variant = CANOPUS_UI_VARIANT_PLAIN;
-        look_apply(ctx, tree, NK_BADGE, &lk);
-        box_apply(ctx, tree, NK_BADGE, d, d, 0, 0, 0, CANOPUS_UI_ALIGN_START);
+    ar.struct_size = sizeof(ar);
+    ar.label = label;
+    ar.label_len = str_len(label);
+    ar.detail = detail ? detail : "";
+    ar.detail_len = str_len(ar.detail);
+    ar.event_id = event_id;
+    ar.enabled = 1u;
+    rc = ctx->ui->action_row(tree, key, &ar);
+    if (rc != CANOPUS_UI_OK) return rc;
 
-        s_fail_step = "badge_inner";
-        rc = ctx->ui->section(tree, NK_GLYPH, &sp);
-        if (rc != CANOPUS_UI_OK) return rc;
-        lk.bg = card_bg; lk.fg = 0u; lk.font = 0u;
-        lk.radius = (int16_t)(inner / 2);
-        lk.x = (int16_t)(bx + ring); lk.y = (int16_t)(by + ring);
-        lk.absolute = 1u;
-        lk.clear_bg = 0u; lk.variant = CANOPUS_UI_VARIANT_PLAIN;
-        look_apply(ctx, tree, NK_GLYPH, &lk);
-        box_apply(ctx, tree, NK_GLYPH, inner, inner, 0, 0, 0,
-                  CANOPUS_UI_ALIGN_START);
-
-        s_fail_step = "badge_inner_end";
-        rc = ctx->ui->end(tree);
-        if (rc != CANOPUS_UI_OK) return rc;
-        s_fail_step = "badge_end";
-        return ctx->ui->end(tree);
-    }
+    lk.bg = bg; lk.fg = 0u; lk.font = 0u; lk.radius = (int16_t)12;
+    lk.x = 0; lk.y = 0; lk.absolute = 0u;
+    lk.clear_bg = 0u; lk.variant = CANOPUS_UI_VARIANT_PLAIN;
+    look_apply(ctx, tree, key, &lk);
+    return CANOPUS_UI_OK;
 }
 
 /*
@@ -1011,7 +1211,7 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
     char *p;
     int32_t rc;
     int running;
-    uint32_t card_bg, time_ink, disc_bg;
+    uint32_t card_bg, time_ink, state_ink, disc_bg;
     const char *name, *clock_line;
     int pro;
 
@@ -1024,6 +1224,8 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
     name = running ? "运行中" : "错误";
     card_bg = running ? NA_C_OK_BG : NA_C_ERR_BG;
     time_ink = NA_C_TIME;
+    /* 手环 10 那类后端没有卡片底，状态靠文字颜色表达（绿字/红字） */
+    state_ink = running ? NA_C_CLOCK_OK : NA_C_CLOCK_ERR;
     disc_bg = running ? NA_C_OK_DISC : NA_C_ERR_DISC;
     s_badge_used_image = 0u;
 
@@ -1047,19 +1249,34 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
         }
     }
 
-    /* ---- 状态卡：运行中绿 / 错误红，含徽标 ---- */
-    if (rc == CANOPUS_UI_OK) {
-        s_fail_step = "status";
-        rc = card_begin(ctx, tree, NK_STATUS,
-                        pro ? DS_PRO_STATUS_Y : DS_B11_STATUS_Y,
-                        pro ? DS_PRO_STATUS_H : DS_B11_STATUS_H, card_bg);
+    /*
+     * ---- 状态卡 ----
+     *
+     * 两套后端两种表达（Band 11 / 10 Pro 保持原样，不动它们）：
+     *
+     *   Band 11 / 10 Pro（有 CAP_VISUAL）：整块绿底 / 红底，卡内白字。
+     *
+     *   手环 10 / 9 Pro（无 CAP_VISUAL）：**没有卡片底**，只有一行行纯色文字 ——
+     *     状态靠文字颜色表达（绿字=运行中、红字=错误）。和模块详情页顶部
+     *     「状态 / 启动时常驻」那种裸文字块一致。
+     */
+    if (NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
+        if (rc == CANOPUS_UI_OK) {
+            s_fail_step = "status";
+            rc = card_begin(ctx, tree, NK_STATUS,
+                            pro ? DS_PRO_STATUS_Y : DS_B11_STATUS_Y,
+                            pro ? DS_PRO_STATUS_H : DS_B11_STATUS_H, card_bg);
+        }
     }
     if (rc == CANOPUS_UI_OK) {
         s_fail_step = "name";
-        rc = put_text_bold(ctx, tree, NK_NAME, name,
-                           pro ? DS_PRO_F_NAME : DS_B11_F_NAME, NA_C_TEXT,
-                           pro ? DS_PRO_PAD_X : DS_B11_PAD_X,
-                           pro ? DS_PRO_NAME_Y : DS_B11_NAME_Y, (int16_t)DS_CARD_W(ctx));
+        /* 有卡片底时白字；无卡片底（手环 10）时用状态色，且自己不画底 */
+        rc = put_text_bold_ex(ctx, tree, NK_NAME, name,
+                              pro ? DS_PRO_F_NAME : DS_B11_F_NAME,
+                              NA_HAS(CANOPUS_UI_CAP_VISUAL) ? NA_C_TEXT : state_ink,
+                              pro ? DS_PRO_PAD_X : DS_B11_PAD_X,
+                              pro ? DS_PRO_NAME_Y : DS_B11_NAME_Y, (int16_t)DS_CARD_W(ctx),
+                              NA_HAS(CANOPUS_UI_CAP_VISUAL) ? 0u : 1u);
     }
     /* 徽标：优先位图，退路是同心圆环（见文件头「设计稿降级 2」） */
     if (rc == CANOPUS_UI_OK) {
@@ -1068,24 +1285,32 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
     if (rc == CANOPUS_UI_OK) {
         s_fail_step = "time";
         now_hhmm(buf, sizeof(buf));
-        rc = put_text_bold(ctx, tree, NK_TIME, buf,
-                           pro ? DS_PRO_F_TIME : DS_B11_F_TIME, time_ink,
-                           pro ? DS_PRO_PAD_X : DS_B11_PAD_X,
-                           pro ? DS_PRO_TIME_Y : DS_B11_TIME_Y, (int16_t)DS_CARD_W(ctx));
+        /* Band 11 / 10 Pro 用各自的时间墨色；手环 10 那类用状态色（绿字/红字） */
+        rc = put_text_bold_ex(ctx, tree, NK_TIME, buf,
+                              pro ? DS_PRO_F_TIME : DS_B11_F_TIME,
+                              NA_HAS(CANOPUS_UI_CAP_VISUAL) ? time_ink : state_ink,
+                              pro ? DS_PRO_PAD_X : DS_B11_PAD_X,
+                              pro ? DS_PRO_TIME_Y : DS_B11_TIME_Y, (int16_t)DS_CARD_W(ctx),
+                              NA_HAS(CANOPUS_UI_CAP_VISUAL) ? 0u : 1u);
     }
     if (rc == CANOPUS_UI_OK) {
         /* 设计稿这行是「系统时间校准」；时钟没就绪时改说缺什么 */
         clock_line = (s_ui_clock_valid != 0 && s_ui_clock_valid())
                    ? "系统时间校准" : "缺少时间基准";
         s_fail_step = "clock";
-        rc = put_text_bold(ctx, tree, NK_CLOCK, clock_line,
-                           pro ? DS_PRO_F_CLOCK : DS_B11_F_CLOCK,
-                           running ? NA_C_CLOCK_OK : NA_C_CLOCK_ERR,
-                           pro ? DS_PRO_PAD_X : DS_B11_PAD_X,
-                           pro ? DS_PRO_CLOCK_Y : DS_B11_CLOCK_Y,
-                           (int16_t)DS_CARD_W(ctx));
+        rc = put_text_bold_ex(ctx, tree, NK_CLOCK, clock_line,
+                              pro ? DS_PRO_F_CLOCK : DS_B11_F_CLOCK,
+                              NA_HAS(CANOPUS_UI_CAP_VISUAL)
+                                  ? (running ? NA_C_CLOCK_OK : NA_C_CLOCK_ERR)
+                                  : state_ink,
+                              pro ? DS_PRO_PAD_X : DS_B11_PAD_X,
+                              pro ? DS_PRO_CLOCK_Y : DS_B11_CLOCK_Y,
+                              (int16_t)DS_CARD_W(ctx),
+                              NA_HAS(CANOPUS_UI_CAP_VISUAL) ? 0u : 1u);
     }
-    if (rc == CANOPUS_UI_OK) { s_fail_step = "status_end"; rc = ctx->ui->end(tree); }
+    if (rc == CANOPUS_UI_OK && NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
+        s_fail_step = "status_end"; rc = ctx->ui->end(tree);
+    }
 
     /*
      * ---- 提醒卡 ----
@@ -1096,20 +1321,32 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
      *     「提前N分钟」右端距卡片右边 28px（数值位数变化时向右对齐才稳）。
      * 所以 Pro 走 label/value 分栏，Band 11 仍走 center_x 的两行。
      */
-    if (rc == CANOPUS_UI_OK) {
+    if (rc == CANOPUS_UI_OK && !NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
+        /*
+         * 窄槽后端（Band 9 Pro / Band 10）：一张行组件就是整张卡，
+         * 文案在行内，点文字就等于点卡片。不再单独画 section 和透明层。
+         */
+        p = buf;
+        p = append_str(p, "提前");
+        p = append_u32(p, (uint32_t)current_lead());
+        p = append_str(p, "分钟");
+        *p = '\0';
+        s_fail_step = "remind_tap";
+        rc = tap_row_text(ctx, tree, NK_REMIND, "提醒", buf, EV_REMIND, NA_C_CARD);
+    } else if (rc == CANOPUS_UI_OK) {
         s_fail_step = "remind";
         rc = card_begin(ctx, tree, NK_REMIND,
                         pro ? DS_PRO_REMIND_Y : DS_B11_REMIND_Y,
                         pro ? DS_PRO_REMIND_H : DS_B11_REMIND_H, NA_C_CARD);
     }
-    if (rc == CANOPUS_UI_OK) {
+    if (rc == CANOPUS_UI_OK && NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
         uint16_t f = pro ? DS_PRO_F_CARD : DS_B11_F_CARD;
         s_fail_step = "remind_l1";
         rc = put_text(ctx, tree, NK_REMIND_L1, "提醒", f, NA_C_TEXT,
                       pro ? DS_PRO_REMIND_LABEL_X : center_x((int16_t)DS_CARD_W(ctx), "提醒", f),
                       pro ? DS_PRO_REMIND_TEXT_Y : 7, (int16_t)DS_CARD_W(ctx));
     }
-    if (rc == CANOPUS_UI_OK) {
+    if (rc == CANOPUS_UI_OK && NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
         uint16_t f = pro ? DS_PRO_F_CARD : DS_B11_F_CARD;
         int32_t vx;
         p = buf;
@@ -1129,8 +1366,10 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
                       pro ? DS_PRO_REMIND_TEXT_Y : DS_B11_SUB_Y,
                       (int16_t)DS_CARD_W(ctx));
     }
-    if (rc == CANOPUS_UI_OK) { s_fail_step = "remind_end"; rc = ctx->ui->end(tree); }
-    if (rc == CANOPUS_UI_OK) {
+    if (rc == CANOPUS_UI_OK && NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
+        s_fail_step = "remind_end"; rc = ctx->ui->end(tree);
+    }
+    if (rc == CANOPUS_UI_OK && NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
         s_fail_step = "remind_tap";
         rc = tap_layer_at(ctx, tree, NK_REMIND_TP,
                           (int16_t)DS_CARD_X(ctx),
@@ -1141,13 +1380,16 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
     }
 
     /* ---- 查看运行日志卡 ---- */
-    if (rc == CANOPUS_UI_OK) {
+    if (rc == CANOPUS_UI_OK && !NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
+        s_fail_step = "logcard_tap";
+        rc = tap_row_text(ctx, tree, NK_LOG_CARD, "查看运行日志", "", EV_LOG, NA_C_CARD);
+    } else if (rc == CANOPUS_UI_OK) {
         s_fail_step = "logcard";
         rc = card_begin(ctx, tree, NK_LOG_CARD,
                         pro ? DS_PRO_LOG_Y : DS_B11_LOG_Y,
                         pro ? DS_PRO_LOG_H : DS_B11_LOG_H, NA_C_CARD);
     }
-    if (rc == CANOPUS_UI_OK) {
+    if (rc == CANOPUS_UI_OK && NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
         s_fail_step = "logcard_l";
         rc = put_text(ctx, tree, NK_LOG_LABEL, "查看运行日志",
                       pro ? DS_PRO_F_CARD : DS_B11_F_CARD, NA_C_TEXT,
@@ -1155,8 +1397,10 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
                                pro ? DS_PRO_F_CARD : DS_B11_F_CARD),
                       pro ? DS_PRO_LOG_LABEL_Y : 7, (int16_t)DS_CARD_W(ctx));
     }
-    if (rc == CANOPUS_UI_OK) { s_fail_step = "logcard_end"; rc = ctx->ui->end(tree); }
-    if (rc == CANOPUS_UI_OK) {
+    if (rc == CANOPUS_UI_OK && NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
+        s_fail_step = "logcard_end"; rc = ctx->ui->end(tree);
+    }
+    if (rc == CANOPUS_UI_OK && NA_HAS(CANOPUS_UI_CAP_VISUAL)) {
         s_fail_step = "logcard_tap";
         rc = tap_layer_at(ctx, tree, NK_LOG_TP,
                           (int16_t)DS_CARD_X(ctx),
@@ -1250,13 +1494,26 @@ static int32_t render_log(const struct canopus_context_v1 *ctx,
             lk.x = 0; lk.y = 0; lk.absolute = 0u; lk.clear_bg = 0u;
             lk.variant = CANOPUS_UI_VARIANT_PLAIN;
             look_apply(ctx, tree, NK_LOG_BODY, &lk);
+            /* 高度按实际要渲染的行数算（窄槽后端只画 3 行，见下面的循环） */
+            uint32_t rows_for_h = NA_HAS(CANOPUS_UI_CAP_VISUAL) ? 4u : 3u;
             box_apply(ctx, tree, NK_LOG_BODY, card_w,
-                      (int16_t)(4 * (h_title + h_value + 6) + pad * 2),
+                      (int16_t)(rows_for_h * (h_title + h_value + 6) + pad * 2),
                       pad, pad, 6, CANOPUS_UI_ALIGN_START);
         }
     }
 
-    for (i = 0; rc == CANOPUS_UI_OK && i < 4; i++) {
+    /*
+     * 每条日志占 2 个 TEXT 节点（标题 + 内容）。
+     * LVGL v8 后端（Band 9 Pro / Band 10）的标签槽只有 6 个，4 条一定超限
+     * （超限直接 apply 返回 -1 → 整页 commit 失败 rc=-5）。那种后端上只画
+     * 前 3 条，正好用满 6 个槽；原生后端照旧 4 条。
+     */
+    {
+        uint32_t want = 4u;
+        if (!NA_HAS(CANOPUS_UI_CAP_VISUAL)) want = 3u;
+        s_log_rows = (want < 4u) ? (uint8_t)want : 4u;
+    }
+    for (i = 0; rc == CANOPUS_UI_OK && i < s_log_rows; i++) {
         struct canopus_ui_text_props_v1 tp;
         struct na_look lk;
         char value[NA_UI_MAX_STR];
@@ -1334,7 +1591,12 @@ static int32_t render_log(const struct canopus_context_v1 *ctx,
             break;
         default:  /* 探针 + 徽标 */
             label_text = "探针";
-            p = append_str(p, "a");
+            /* 点击链路：净 = ACTIVATE 到达次数，用 = 其中带有效 event_id 的 */
+            p = append_str(p, "净");
+            p = append_u32(p, s_diag_activate);
+            p = append_str(p, " 用");
+            p = append_u32(p, s_diag_ev_used);
+            p = append_str(p, " · a");
             p = append_u32(p, (s_ui_probe_app != 0) ? s_ui_probe_app() : 0u);
             p = append_str(p, " v");
             p = append_u32(p, (s_ui_probe_visits != 0) ? s_ui_probe_visits() : 0u);
@@ -1574,6 +1836,9 @@ static int32_t s_last_open_rc;
 static void report_open(const struct canopus_context_v1 *ctx, int32_t rc)
 {
     char body[64];
+    /* 直接用缓存的 s_caps：capabilities() 要的是 ui context，而这里手上只有
+       ctx->ui（service object），两者类型不同，传错会在 -Werror 下编译失败。 */
+    uint32_t caps = s_caps;
     char *q = body;
     if (rc == CANOPUS_UI_OK) return;
     if (ctx == 0 || ctx->notify == 0) return;
@@ -1586,12 +1851,22 @@ static void report_open(const struct canopus_context_v1 *ctx, int32_t rc)
     else { q = append_u32(q, (uint32_t)rc); }
     q = append_str(q, " @");
     q = append_str(q, s_fail_step);
+    q = append_str(q, " cap=");
+    {
+        static const char hex[] = "0123456789ABCDEF";
+        int shift;
+        for (shift = 28; shift >= 0; shift -= 4) *q++ = hex[(caps >> shift) & 0x0fu];
+    }
     *q = '\0';
     (void)ctx->notify->post(ctx, "Nexio 页面", body);
 }
 
 /* 徽标没画成图片时，弹一次通知把原因码交出来（小字看日志太费劲）。
- * 只在第一次打开界面时弹，避免每次进页面都打扰。 */
+ * 只在第一次打开界面时弹，避免每次进页面都打扰。
+ *
+ * 只在「后端声称支持 IMAGE」时才值得报告：像 LVGL v8 的 Band 9 Pro / Band 10
+ * 根本不声明 CAP_IMAGE，徽标本来就不画，rc=100 是预期结果而不是故障，
+ * 弹通知只会让用户以为出错了。 */
 static uint8_t s_badge_reported;
 static void report_badge_once(const struct canopus_context_v1 *ctx)
 {
@@ -1600,6 +1875,7 @@ static void report_badge_once(const struct canopus_context_v1 *ctx)
 
     if (s_badge_reported || !NA_UI_BADGE_IMAGE || s_badge_used_image) return;
     if (ctx == 0 || ctx->notify == 0) return;
+    if (!NA_HAS(CANOPUS_UI_CAP_IMAGE)) return;   /* 没这能力，不画是正常的 */
     s_badge_reported = 1u;
 
     q = append_str(q, "rc=");
@@ -1854,7 +2130,10 @@ static int32_t on_release(const struct canopus_context_v1 *ctx,
                  (event->time_ms - s_last_tap_ms) < NA_TAP_DEBOUNCE) ok = 0;
         if (ok) s_last_tap_ms = event->time_ms;
     }
-    return ok ? na_ui_action(ctx, ui, event->event_id) : CANOPUS_UI_OK;
+    if (!ok) return CANOPUS_UI_OK;
+    /* 记住这一代已经处理过：紧随其后的 ACTIVATE 属于同一次点击，别再执行一遍 */
+    s_pointer_generation = event->generation;
+    return na_ui_action(ctx, ui, event->event_id);
 }
 
 /*
@@ -1886,8 +2165,19 @@ static int32_t on_event(const struct canopus_context_v1 *ctx,
         press_undo(ctx, ui, event->generation);
         return CANOPUS_UI_OK;
     case CANOPUS_UI_EVENT_ACTIVATE:
-        /* 已经能看到按下/抬起就别再吃 CLICKED，否则一次点击会触发两遍 */
-        if (s_saw_pointer) return CANOPUS_UI_OK;
+        /*
+         * 一次点击可能同时来 PRESS/RELEASE 和 ACTIVATE。已经靠按下/抬起
+         * 处理过的那一次，就不要再吃这个 ACTIVATE，否则一次点击触发两遍。
+         *
+         * 判据必须是「同一代（generation）里刚处理过」，不能用「曾经见过
+         * PRESS」这种永久标志 —— 那会让第一次点击之后的所有 ACTIVATE 都
+         * 被丢掉，表现就是页面能打开但再也点不动（LVGL v8 的 Band 9 Pro /
+         * Band 10 正是只发 ACTIVATE，一按就锁死）。
+         */
+        s_diag_activate++;
+        if (event->event_id != 0u) s_diag_ev_used++;
+        if (s_saw_pointer && event->generation == s_pointer_generation)
+            return CANOPUS_UI_OK;
         return na_ui_action(ctx, ui, event->event_id);
     default:
         return CANOPUS_UI_OK;
@@ -1963,8 +2253,16 @@ void na_ui_set_entry(const struct canopus_context_v1 *ctx)
     s_icon_state[1] = 0u;
     s_press.active = 0u;
     s_press.target = 0u;
-    /* 先要转场动画（多页）；后端不认就退回单页 —— 界面一定要能打开 */
-    if (ctx->ui->set_entry(ctx, &s_entry_pages) == CANOPUS_UI_OK) {
+    /* 先要转场动画（多页）；后端不认就退回单页 —— 界面一定要能打开。
+       但 LVGL v8 后端（Band 9 Pro / Band 10）的 route() 只认管理器自己的
+       CANOPUS_MANAGER_ROUTE_*（概览/模块列表/详情/设备信息），模块内部的
+       1/2/3 会被当成「模块列表」之类的页面 —— 结果点日志卡不是打开日志页，
+       而是把管理器的列表推上来，返回键自然就成了「回上级」。
+       所以这类后端一律走单页原地重画：只依赖 tree_begin/commit，
+       不会搅乱固件的页栈。判据用 CAP_VISUAL（模块的自由坐标/配色能力），
+       缺它就说明是这种语义化后端。 */
+    if (NA_HAS(CANOPUS_UI_CAP_VISUAL) &&
+        ctx->ui->set_entry(ctx, &s_entry_pages) == CANOPUS_UI_OK) {
         s_page_mode = 1u;
         s_entry_set = 1;
         return;

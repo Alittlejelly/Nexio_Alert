@@ -1,6 +1,8 @@
 # 构建产物（canopus build / package 的输出）
 build/
 dist/
+# 构建时工具链自己生成的 cargo 缓存目录
+.cargo-home/
 
 # 宿主机自测的中间产物
 tests/*.exe

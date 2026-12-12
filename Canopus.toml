@@ -2,8 +2,8 @@ schema = 1
 
 [module]
 id = "nexio_alert"
-version = "1.0.0"
-version_code = 100
+version = "1.0.1"
+version_code = 101
 kind = "target"
 language = "c"
 lifecycle = "always-resident"
