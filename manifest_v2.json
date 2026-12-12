@@ -27,41 +27,128 @@
   ],
   "downloads": {
     "xmb10p": {
-      "version": "1.0.0",
-      "file_name": "downloads/nexio_alert-1.0.0.canopus",
-      "versionCode": 100,
+      "version": "1.0.1",
+      "file_name": "downloads/nexio_alert-1.0.1.canopus",
+      "versionCode": 101,
+      "updatelogs": [
+        {
+          "version": "1.0.1",
+          "content": "1.优化通知读取逻辑"
+        }
+      ],
       "canopus": {
         "abi": 2,
         "targets": [
+          "xiaomi-band-10-3.1.33",
           "xiaomi-band-10-pro-3.101.043",
           "xiaomi-band-11-4.100.155",
-          "xiaomi-band-11-4.100.179"
+          "xiaomi-band-11-4.100.179",
+          "xiaomi-band-9-pro-3.1.190"
         ]
       }
     },
     "xmb11": {
-      "version": "1.0.0",
-      "file_name": "downloads/nexio_alert-1.0.0.canopus",
-      "versionCode": 100,
+      "version": "1.0.1",
+      "file_name": "downloads/nexio_alert-1.0.1.canopus",
+      "versionCode": 101,
+      "updatelogs": [
+        {
+          "version": "1.0.1",
+          "content": "1.优化通知读取逻辑"
+        }
+      ],
       "canopus": {
         "abi": 2,
         "targets": [
+          "xiaomi-band-10-3.1.33",
           "xiaomi-band-10-pro-3.101.043",
           "xiaomi-band-11-4.100.155",
-          "xiaomi-band-11-4.100.179"
+          "xiaomi-band-11-4.100.179",
+          "xiaomi-band-9-pro-3.1.190"
         ]
       }
     },
     "xmb11nfc": {
-      "version": "1.0.0",
-      "file_name": "downloads/nexio_alert-1.0.0.canopus",
-      "versionCode": 100,
+      "version": "1.0.1",
+      "file_name": "downloads/nexio_alert-1.0.1.canopus",
+      "versionCode": 101,
+      "updatelogs": [
+        {
+          "version": "1.0.1",
+          "content": "1.优化通知读取逻辑"
+        }
+      ],
       "canopus": {
         "abi": 2,
         "targets": [
+          "xiaomi-band-10-3.1.33",
           "xiaomi-band-10-pro-3.101.043",
           "xiaomi-band-11-4.100.155",
-          "xiaomi-band-11-4.100.179"
+          "xiaomi-band-11-4.100.179",
+          "xiaomi-band-9-pro-3.1.190"
+        ]
+      }
+    },
+    "xmb10nfc": {
+      "version": "1.0.1",
+      "file_name": "downloads/nexio_alert-1.0.1.canopus",
+      "versionCode": 101,
+      "updatelogs": [
+        {
+          "version": "1.0.1",
+          "content": "1.优化通知读取逻辑"
+        }
+      ],
+      "canopus": {
+        "abi": 2,
+        "targets": [
+          "xiaomi-band-10-3.1.33",
+          "xiaomi-band-10-pro-3.101.043",
+          "xiaomi-band-11-4.100.155",
+          "xiaomi-band-11-4.100.179",
+          "xiaomi-band-9-pro-3.1.190"
+        ]
+      }
+    },
+    "xmb10": {
+      "version": "1.0.1",
+      "file_name": "downloads/nexio_alert-1.0.1.canopus",
+      "versionCode": 101,
+      "updatelogs": [
+        {
+          "version": "1.0.1",
+          "content": "1.优化通知读取逻辑"
+        }
+      ],
+      "canopus": {
+        "abi": 2,
+        "targets": [
+          "xiaomi-band-10-3.1.33",
+          "xiaomi-band-10-pro-3.101.043",
+          "xiaomi-band-11-4.100.155",
+          "xiaomi-band-11-4.100.179",
+          "xiaomi-band-9-pro-3.1.190"
+        ]
+      }
+    },
+    "xmb9p": {
+      "version": "1.0.1",
+      "file_name": "downloads/nexio_alert-1.0.1.canopus",
+      "versionCode": 101,
+      "updatelogs": [
+        {
+          "version": "1.0.1",
+          "content": "1.优化通知读取逻辑"
+        }
+      ],
+      "canopus": {
+        "abi": 2,
+        "targets": [
+          "xiaomi-band-10-3.1.33",
+          "xiaomi-band-10-pro-3.101.043",
+          "xiaomi-band-11-4.100.155",
+          "xiaomi-band-11-4.100.179",
+          "xiaomi-band-9-pro-3.1.190"
         ]
       }
     }
