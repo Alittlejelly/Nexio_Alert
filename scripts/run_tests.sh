@@ -55,7 +55,7 @@ gcc -std=c99 -Wall -Wextra -o "$OUT/peek_test" tests/peek_test.c
 run peek_test "$OUT/peek_test"
 
 # clock_gettime 地址表解析（错一位就是 HardFault）
-gcc -std=c99 -Wall -Wextra -o "$OUT/clock_addr_test" tests/clock_addr_test.c
+gcc -std=c99 -Wall -Wextra -I src -I "$SDK" -o "$OUT/clock_addr_test" tests/clock_addr_test.c src/na_clock.c
 run clock_addr_test "$OUT/clock_addr_test"
 
 # 「今天剩余的课」摘要解析

@@ -216,11 +216,23 @@ static char s_summary_tried_path[CANOPUS_FS_PATH_MAX];
 const char *na_summary_tried_path(void) { return s_summary_tried_path; }
 
 #define NA_ACK_NAME "nexio_alert_ack.json"
+/*
+ * 回执的固定落点。必须覆盖快应用关于页会去读的每一个位置，
+ * 否则就会出现「模块在跑、导出也成功，关于页却显示未检测到」。
+ *
+ * 前四条是分区根（快应用 internal://files|cache|mass|tmp 的常见映射），
+ * 后几条是 212 这一族实测的真身位置：快应用的数据实际落在
+ * /data/quickapp/files/com.haooz.chedule/files/ 下。
+ */
 static const char *const kAckCandidates[] = {
     "/data/files/nexio_alert_ack.json",
     "/data/cache/nexio_alert_ack.json",
     "/data/mass/nexio_alert_ack.json",
     "/data/tmp/nexio_alert_ack.json",
+    "/data/quickapp/files/com.haooz.chedule/files/nexio_alert_ack.json",
+    "/data/quickapp/app/com.haooz.chedule/files/nexio_alert_ack.json",
+    "/data/files/com.haooz.chedule/files/nexio_alert_ack.json",
+    "/data/app/com.haooz.chedule/files/nexio_alert_ack.json",
 };
 
 /* 回执写结果：0 = 成功；<0 = 失败码（没有 FS 服务是 -1，全候选失败是第一个 open 的返回码） */
@@ -307,6 +319,7 @@ static void ack_write(void)
     char dir[CANOPUS_FS_PATH_MAX];
     char target[CANOPUS_FS_PATH_MAX];
     uint32_t i;
+    int32_t wrote = 0;
 
     if (s_ctx == 0 || !canopus_services_has(s_ctx, CANOPUS_SVC_FS, 1)) {
         s_ack_rc = -1;
@@ -314,21 +327,34 @@ static void ack_write(void)
     }
     if (s_ctx->fs->write == 0) { s_ack_rc = -1; return; }
 
+    /*
+     * 注意：这里**不再**「写成功一处就 return」。
+     *
+     * 原实现优先写「课表所在目录」并立即返回，理由是那个目录快应用一定看得见。
+     * 实测不成立：模块是靠递归搜索找到课表的，命中的目录层级由固件决定，
+     * 快应用并不一定认得它 —— 于是回执写进了模块自己看得见、快应用读不到的地方，
+     * 关于页就永远显示「未检测到」。
+     *
+     * 现在改成「能写的地方都写一遍」：课表同级目录照写（最贴近数据源），
+     * 再补齐 kAckCandidates 里快应用明确会读的固定路径。
+     * 回执只有 28 字节，多写几处的闪存代价可以忽略，而可靠性是这里唯一的目标。
+     */
     src = (s_active_path[0] != '\0') ? s_active_path
                                      : ((s_summary_read_rc == 1) ? s_summary_tried_path : 0);
     if (src != 0) {
         path_dir_of(dir, sizeof(dir), src);
         if (dir[0] != '\0') {
             (void)join_path(target, sizeof(target), dir, NA_ACK_NAME);
-            if (ack_try(target) == 0) { s_ack_rc = 0; return; }
+            if (ack_try(target) == 0) wrote = 1;
         }
     }
 
     for (i = 0u; i < (uint32_t)(sizeof(kAckCandidates) / sizeof(kAckCandidates[0])); i++) {
         int32_t rc = ack_try(kAckCandidates[i]);
-        if (rc == 0) { s_ack_rc = 0; return; }
-        if (i == 0u) s_ack_rc = rc;     /* 记住第一个失败码，够定位了 */
+        if (rc == 0) { wrote = 1; continue; }
+        if (i == 0u && wrote == 0) s_ack_rc = rc;   /* 一个都没写成功时才留错误码 */
     }
+    if (wrote) { s_ack_rc = 0; return; }
     if (s_ack_rc == -9) s_ack_rc = -2;
 
     if (canopus_services_has(s_ctx, CANOPUS_SVC_NOTIFY, 1) && s_ctx->notify != 0) {
@@ -1277,6 +1303,36 @@ static void reload_if_changed(void)
             s_last_size = (int32_t)st.size;
             s_last_mtime = st.mtime;
             s_have_stamp = 1;
+            /*
+             * 课表读到之后补写一次回执。
+             *
+             * 为什么必须补：ack_write 只在 activate 跑一次，而 activate 时
+             * 常常还没读到课表（先装模块、后导出，或快应用还没写过文件），
+             * 那时回执只能落到分区根的退路，快应用那边未必看得到 ——
+             * 表现就是「导出成功了、模块也在跑，关于页却一直显示未检测到」。
+             *
+             * 这里只在「路径变了」时补写，而不是每次轮询都写：
+             * 闪存磨损优先，路径没变说明上次回执已经落在对的目录了。
+             */
+            {
+                static char ack_path_latch[CANOPUS_FS_PATH_MAX];
+                int32_t same = 1;
+                uint32_t k = 0u;
+                if (s_active_path[0] != '\0') {
+                    for (k = 0u; k + 1u < sizeof(ack_path_latch); k++) {
+                        if (ack_path_latch[k] != s_active_path[k]) { same = 0; break; }
+                        if (s_active_path[k] == '\0') break;
+                    }
+                    if (k + 1u >= sizeof(ack_path_latch)) same = 0;
+                    if (!same) {
+                        ack_write();
+                        for (k = 0u; k + 1u < sizeof(ack_path_latch) && s_active_path[k] != '\0'; k++) {
+                            ack_path_latch[k] = s_active_path[k];
+                        }
+                        ack_path_latch[k] = '\0';
+                    }
+                }
+            }
         }
     }
 }
@@ -1498,6 +1554,7 @@ static int32_t na_activate(const struct canopus_context_v1 *ctx)
     na_ui_bind_summary_rc(na_summary_diag_rc);
     na_ui_bind_summary_path(na_summary_tried_path);
     na_ui_bind_diag(na_remind_diag_tick_count, na_remind_diag_post_ok, na_remind_diag_post_fail);
+    na_ui_bind_bg(na_remind_bg_ok);
     na_ui_bind_scan(na_diag_tried_count, na_diag_opened_count);
     na_ui_bind_probe(na_diag_app_entries, na_diag_pkg_found, na_diag_scan_visits,
                      na_diag_dirs_mask, na_diag_dirs_mask2, na_diag_probe_code);

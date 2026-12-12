@@ -87,9 +87,22 @@ void na_remind_set_summary(const struct na_summary *sum)
 static uint32_t s_diag_tick_count;
 static uint32_t s_diag_post_ok;
 static uint32_t s_diag_post_fail;
+/*
+ * TIME 服务版本 / 后台 timer 是否生效。
+ *
+ * 为什么值得记：timer 的投递在 LVGL 挂起（含息屏）时会暂停，除非把 timer
+ * 设成 background timer（TIME 组版本 2 才有）。也就是说 —— 没有 TIME v2，
+ * 「课前提醒」只会在亮屏时才有可能弹，息屏时一律不响，看起来就是「发不出通知」。
+ */
+static int s_time_ver = -1;
+static int s_bg_ok = -1;
 uint32_t na_remind_diag_tick_count(void) { return s_diag_tick_count; }
 uint32_t na_remind_diag_post_ok(void) { return s_diag_post_ok; }
 uint32_t na_remind_diag_post_fail(void) { return s_diag_post_fail; }
+/* 诊断：TIME 组版本（1/2），-1 = 还没起过 timer */
+int na_remind_time_ver(void) { return s_time_ver; }
+/* 诊断：后台 timer 是否设成功（1 成功 / 0 失败 / -1 没试） */
+int na_remind_bg_ok(void) { return s_bg_ok; }
 
 /* 诊断用：摘要里的课程数（-1 = 非摘要模式）。 */
 int na_remind_summary_count(void)
@@ -829,8 +842,9 @@ int na_remind_start(void)
     if (id < 0) return -1;
     s_rem.timer_id = id;
     /* 息屏也要能提醒：time 组版本 2 才支持后台 timer */
-    if (canopus_services_has(s_rem.ctx, CANOPUS_SVC_TIME, 2)) {
-        (void)s_rem.ctx->time->timer_set_background(s_rem.ctx, id, 1);
+    s_time_ver = canopus_services_has(s_rem.ctx, CANOPUS_SVC_TIME, 2) ? 2 : 1;
+    if (s_time_ver >= 2) {
+        s_bg_ok = (s_rem.ctx->time->timer_set_background(s_rem.ctx, id, 1) == 0) ? 1 : 0;
     }
     if (s_rem.ctx->time->timer_start(s_rem.ctx, id) != 0) return -1;
     s_rem.timer_running = 1;

@@ -48,6 +48,9 @@ int32_t na_remind_summary_first_in_min(void);
 uint32_t na_remind_diag_tick_count(void);
 uint32_t na_remind_diag_post_ok(void);
 uint32_t na_remind_diag_post_fail(void);
+/* 诊断：TIME 组版本（1/2，-1 = 未起 timer）与后台 timer 是否设成功 */
+int na_remind_time_ver(void);
+int na_remind_bg_ok(void);
 
 /*
  * 设置时间基准。
