@@ -1092,6 +1092,23 @@ int main(void)
         i0 = find_key(s, NK_LOG_CARD);
         ck(s->layouts[i0].height == 68 && s->visuals[i0].y == 228,
            "同族 Pro id 日志卡 y=228");
+        /* Band 10 uses the Band 11 narrow-screen layout; Band 9 Pro shares 10 Pro geometry. */
+        g_ctx.target_id = "xiaomi-band-10-3.1.33";
+        rc = on_open(&g_ctx, &g_uictx, 0);
+        ck(rc == CANOPUS_UI_OK, "Band 10 Canopus target 主页提交成功");
+        s = snap();
+        i0 = find_key(s, NK_STATUS);
+        /* Band 11 版面里状态卡 y=25（DS_B11_STATUS_Y，内容原点 68 下的相对值）；
+           6 是 Pro 的值（DS_PRO_STATUS_Y = 62-56），不能拿来断言 Band 10。 */
+        ck(s->layouts[i0].width == 197 && s->visuals[i0].y == 25,
+           "Band 10 target 复用 Band 11 的 197 宽版面");
+        g_ctx.target_id = "xiaomi-band-9-pro-3.1.190";
+        rc = on_open(&g_ctx, &g_uictx, 0);
+        ck(rc == CANOPUS_UI_OK, "Band 9 Pro Canopus target 主页提交成功");
+        s = snap();
+        i0 = find_key(s, NK_STATUS);
+        ck(s->layouts[i0].width == 328 && s->visuals[i0].y == 6,
+           "Band 9 Pro target 复用 Pro 的 328 宽版面");
         /* 复位：后续用例按 Band 11 跑 */
         setup();
         s_icon_state[0] = s_icon_state[1] = 0u;

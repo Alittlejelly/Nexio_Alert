@@ -120,6 +120,10 @@ static const struct na_clock_target kClockTargets[] = {
      * 走同一套时间窗合理性检查，失败就退回 exportedAt。
      */
     { "xiaomi-band-10-pro-3.101.043", "c201fe1" },
+    /* Canopus targets/xiaomi-band-10-3.1.33/symbols/...nuttx.clock_gettime.json */
+    { "xiaomi-band-10-3.1.33", "c0ea201" },
+    /* Canopus targets/xiaomi-band-9-pro-3.1.190/symbols/...nuttx.clock_gettime.json */
+    { "xiaomi-band-9-pro-3.1.190", "c0bb095" },
 };
 
 /* 解析十六进制串。不用 strtoul：freestanding 目标只有最小 libc。 */

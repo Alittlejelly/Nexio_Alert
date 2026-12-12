@@ -37,6 +37,9 @@ void na_ui_bind_summary_rc(int32_t (*rc_fn)(void));
 void na_ui_bind_summary_path(const char *(*path_fn)(void));
 
 /* 提醒诊断计数：tick / 通知成功 / 通知失败。 */
+/* 诊断：后台 timer 是否设成功（1/0，-1 没试）。绑了才在「时钟」行末尾显示 bg。 */
+void na_ui_bind_bg(int (*bg_ok_fn)(void));
+
 void na_ui_bind_diag(uint32_t (*tick_fn)(void), uint32_t (*ok_fn)(void),
                      uint32_t (*fail_fn)(void));
 

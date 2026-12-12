@@ -27,6 +27,8 @@ include = [
   "xiaomi-band-11-4.100.155",
   "xiaomi-band-11-4.100.179",
   "xiaomi-band-10-pro-3.101.043",
+  "xiaomi-band-10-3.1.33",
+  "xiaomi-band-9-pro-3.1.190",
 ]
 
 # Band 10 Pro 的两枚徽标随包发（安装器释放到模块资源目录，规则见

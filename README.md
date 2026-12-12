@@ -3,8 +3,9 @@
 把手环上的「课程表」能力从快应用形式改成 Canopus 原生模块：**只做一件事——课前 N 分钟弹一条通知**。
 没有图标、不显示课程表、不需要手机连接；只额外带一个**只读诊断页**，用来确认链路是否正常。
 
-- 目标固件：`xiaomi-band-11-4.100.155`、`xiaomi-band-11-4.100.179`（Band 11，212×520）
-  与 `xiaomi-band-10-pro-3.101.043`（Band 10 Pro，336×480），一份包内三个 target
+- 目标固件：`xiaomi-band-11-4.100.155`、`xiaomi-band-11-4.100.179`（Band 11，212×520）、
+  `xiaomi-band-10-pro-3.101.043`（Band 10 Pro，336×480）、`xiaomi-band-10-3.1.33`（Band 10）
+  与 `xiaomi-band-9-pro-3.1.190`（Band 9 Pro）；Band 10 复用 Band 11 版面，Band 9 Pro 暂复用 Pro 版面
 - 语言：C，ABI 2.0，lifecycle `always-resident`
 - 依赖服务：`FS`、`NOTIFY`、`TIME`（可选 `KV`、`LOG`、`MEM`）
 - 当前版本：**1.0.0**（Band 10 Pro 版面按即时设计稿重做 + Pro 的数据通路打通，见[界面](#界面)）

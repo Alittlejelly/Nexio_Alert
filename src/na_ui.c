@@ -61,11 +61,15 @@ static int str_prefix(const char *s, const char *prefix);
  * 时钟地址表那类 per-target 数据，版面是共用的。
  */
 #define NA_TARGET_PRO_PREFIX "xiaomi-band-10-pro"
+#define NA_TARGET_BAND9_PRO_PREFIX "xiaomi-band-9-pro-"
 
 static int is_pro_target(const struct canopus_context_v1 *ctx)
 {
     const char *target = ctx != 0 ? ctx->target_id : 0;
-    return target != 0 && str_prefix(target, NA_TARGET_PRO_PREFIX);
+    /* Band 10 uses Band 11 layout; Band 9 Pro uses the 10 Pro layout per request. */
+    return target != 0 &&
+           (str_prefix(target, NA_TARGET_PRO_PREFIX) ||
+            str_prefix(target, NA_TARGET_BAND9_PRO_PREFIX));
 }
 
 #define DS_CARD_W(ctx) (is_pro_target(ctx) ? DS_PRO_CARD_W : DS_B11_CARD_W)
@@ -288,6 +292,8 @@ static int (*s_ui_sum_lead)(void);
 static int32_t (*s_ui_sum_first_min)(void);
 static const char *(*s_ui_sum_path)(void);
 static uint32_t (*s_ui_diag_tick)(void);
+/* 诊断：后台 timer 状态（-1 没试 / 0 失败 / 1 成功）。没绑就不显示这一段。 */
+static int (*s_ui_bg_ok)(void);
 static uint32_t (*s_ui_diag_post_ok)(void);
 static uint32_t (*s_ui_diag_post_fail)(void);
 static uint32_t (*s_ui_scan_tried)(void);
@@ -342,6 +348,11 @@ void na_ui_bind_summary(int (*c)(void), int (*l)(void), int32_t (*f)(void))
 }
 void na_ui_bind_summary_rc(int32_t (*rc)(void)) { s_ui_sum_rc = rc; }
 void na_ui_bind_summary_path(const char *(*p)(void)) { s_ui_sum_path = p; }
+void na_ui_bind_bg(int (*bg_ok_fn)(void))
+{
+    s_ui_bg_ok = bg_ok_fn;
+}
+
 void na_ui_bind_diag(uint32_t (*t)(void), uint32_t (*o)(void), uint32_t (*f)(void))
 {
     s_ui_diag_tick = t; s_ui_diag_post_ok = o; s_ui_diag_post_fail = f;
@@ -1310,6 +1321,16 @@ static int32_t render_log(const struct canopus_context_v1 *ctx,
             p = append_u32(p, (s_ui_diag_post_ok != 0) ? s_ui_diag_post_ok() : 0u);
             p = append_str(p, " 败 ");
             p = append_u32(p, (s_ui_diag_post_fail != 0) ? s_ui_diag_post_fail() : 0u);
+            /*
+             * 后台 timer 状态：bg1 = 息屏也能提醒；bg0 = 设不起来（TIME 组没有 v2，
+             * 或者固件拒绝），此时只有亮屏时才可能弹通知。
+             */
+            if (s_ui_bg_ok != 0) {
+                int bg = s_ui_bg_ok();
+                p = append_str(p, " bg");
+                if (bg < 0) *p++ = '-';
+                else p = append_u32(p, (uint32_t)bg);
+            }
             break;
         default:  /* 探针 + 徽标 */
             label_text = "探针";

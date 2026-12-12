@@ -40,6 +40,8 @@ struct ent { const char *id; const char *hex; };
 static const struct ent kTable[] = {
     { "xiaomi-band-11-4.100.155", "c34d58d" },
     { "xiaomi-band-11-4.100.179", "c34d4dd" },
+    { "xiaomi-band-10-3.1.33", "c0ea201" },
+    { "xiaomi-band-9-pro-3.1.190", "c0bb095" },
 };
 
 static int same_str(const char *a, const char *b)
@@ -87,9 +89,11 @@ static void expect_target(const char *id, uintptr_t want)
 
 int main(void)
 {
-    /* 两个真实地址，逐位确认 */
+    /* 真实地址，逐位确认 */
     expect_hex("c34d58d", (uintptr_t)0x0c34d58d);
     expect_hex("c34d4dd", (uintptr_t)0x0c34d4dd);
+    expect_hex("c0ea201", (uintptr_t)0x0c0ea201);
+    expect_hex("c0bb095", (uintptr_t)0x0c0bb095);
 
     /* 大小写都要能吃 */
     expect_hex("C34D58D", (uintptr_t)0x0c34d58d);
@@ -116,6 +120,8 @@ int main(void)
     /* target 选择 */
     expect_target("xiaomi-band-11-4.100.155", (uintptr_t)0x0c34d58d);
     expect_target("xiaomi-band-11-4.100.179", (uintptr_t)0x0c34d4dd);
+    expect_target("xiaomi-band-10-3.1.33", (uintptr_t)0x0c0ea201);
+    expect_target("xiaomi-band-9-pro-3.1.190", (uintptr_t)0x0c0bb095);
 
     /* 认不出的固件：必须是 0（宁可不调用，也不能猜） */
     expect_target("xiaomi-band-11-4.100.188", (uintptr_t)0);
